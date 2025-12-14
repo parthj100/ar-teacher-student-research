@@ -48,12 +48,15 @@ def main():
     parser.add_argument("--label-type", type=str, default="verb", choices=["verb", "action"])
     parser.add_argument("--teacher", type=str, default="large", choices=["base", "large"])
     parser.add_argument("--freeze-clip", action="store_true", help="Freeze CLIP backbone (train only heads).")
+    parser.add_argument("--unfreeze-last-blocks", type=int, default=0,
+                        help="Unfreeze last N visual transformer blocks (open_clip ViT only). Overrides --freeze-clip.")
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--frames-per-clip", type=int, default=8)
     parser.add_argument("--max-train", type=int, default=2000)
     parser.add_argument("--max-test", type=int, default=500)
-    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--lr-head", type=float, default=1e-4)
+    parser.add_argument("--lr-clip", type=float, default=1e-5)
     args = parser.parse_args()
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
@@ -74,21 +77,69 @@ def main():
     )
     num_classes = len(label_names)
 
-    # Build teacher (for_distillation=False is fine; we just need logits)
+    # Build teacher (we'll control freezing ourselves)
     teacher = create_clip_teacher(
         model_size=args.teacher,
         num_actions=num_classes,
         for_distillation=False,
-        freeze_clip=args.freeze_clip,
+        freeze_clip=False,
         use_temporal=True,
     ).to(device)
 
-    # Optimizer: only trainable params
-    params = [p for p in teacher.parameters() if p.requires_grad]
-    optimizer = optim.AdamW(params, lr=args.lr, weight_decay=0.01)
-    ce = nn.CrossEntropyLoss()
+    # Freeze/unfreeze CLIP backbone as requested
+    # Default: freeze CLIP unless explicitly unfreezing last blocks
+    for p in teacher.clip_model.parameters():
+        p.requires_grad = False
 
-    out_dir = Path("results/egtea_teacher") / f"split{args.split_id}_{args.label_type}_teacher-{args.teacher}_freezeclip-{int(args.freeze_clip)}"
+    if args.unfreeze_last_blocks and args.unfreeze_last_blocks > 0:
+        # Unfreeze last N visual transformer blocks (open_clip ViT)
+        visual = teacher.clip_model.visual
+        if hasattr(visual, "transformer") and hasattr(visual.transformer, "resblocks"):
+            blocks = visual.transformer.resblocks
+            n = min(args.unfreeze_last_blocks, len(blocks))
+            for b in blocks[-n:]:
+                for p in b.parameters():
+                    p.requires_grad = True
+            # also allow final layer norm / proj if present
+            for attr in ["ln_post", "proj"]:
+                if hasattr(visual, attr):
+                    obj = getattr(visual, attr)
+                    if hasattr(obj, "parameters"):
+                        for p in obj.parameters():
+                            p.requires_grad = True
+            print(f"✓ Unfroze last {n} CLIP visual blocks")
+        else:
+            print("⚠ Could not locate open_clip visual.resblocks; leaving CLIP frozen.")
+    elif not args.freeze_clip:
+        # Full fine-tune requested (warning: heavy)
+        for p in teacher.clip_model.parameters():
+            p.requires_grad = True
+        print("⚠ Full CLIP fine-tuning enabled (may be slow).")
+
+    # Always train action head + temporal pool (if any)
+    for p in teacher.action_head.parameters():
+        p.requires_grad = True
+    if hasattr(teacher, "temporal_pool"):
+        for p in teacher.temporal_pool.parameters():
+            p.requires_grad = True
+
+    # Optimizer with separate lrs for head vs any unfrozen clip params
+    head_params = [p for p in list(teacher.action_head.parameters()) +
+                   (list(teacher.temporal_pool.parameters()) if hasattr(teacher, "temporal_pool") else [])
+                   if p.requires_grad]
+    clip_params = [p for p in teacher.clip_model.parameters() if p.requires_grad]
+    param_groups = []
+    if clip_params:
+        param_groups.append({"params": clip_params, "lr": args.lr_clip})
+    if head_params:
+        param_groups.append({"params": head_params, "lr": args.lr_head})
+    optimizer = optim.AdamW(param_groups, weight_decay=0.01)
+    ce = nn.CrossEntropyLoss()
+    # Used for gradient clipping; includes only trainable parameters (head + any unfrozen CLIP blocks)
+    trainable_params = [p for p in teacher.parameters() if p.requires_grad]
+
+    freeze_tag = f"freezeclip-{int(args.freeze_clip)}_unfreezeLast-{int(args.unfreeze_last_blocks)}"
+    out_dir = Path("results/egtea_teacher") / f"split{args.split_id}_{args.label_type}_teacher-{args.teacher}_{freeze_tag}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     history = []
@@ -119,7 +170,8 @@ def main():
 
             optimizer.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            if trainable_params:
+                torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
             optimizer.step()
 
             total_loss += loss.item() * labels.size(0)

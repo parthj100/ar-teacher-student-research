@@ -32,6 +32,22 @@ def main():
     parser.add_argument("--frames-per-clip", type=int, default=8)
     parser.add_argument("--max-train", type=int, default=2000)
     parser.add_argument("--max-test", type=int, default=500)
+    parser.add_argument("--alpha", type=float, default=0.5, help="Feature distillation weight")
+    parser.add_argument("--beta", type=float, default=1.0, help="Response distillation weight")
+    parser.add_argument("--gamma", type=float, default=1.0, help="Task loss weight")
+    parser.add_argument("--temperature", type=float, default=3.0)
+    parser.add_argument(
+        "--out-dir",
+        type=str,
+        default="",
+        help="Optional override for output directory (used by sweep runner).",
+    )
+    parser.add_argument(
+        "--run-name",
+        type=str,
+        default="",
+        help="Optional run tag appended to output directory name (prevents overwriting across teacher modes).",
+    )
     args = parser.parse_args()
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
@@ -74,7 +90,14 @@ def main():
         teacher_embed_dim=teacher_embed_dim,
     ).to(device)
 
-    out_dir = Path("results/egtea_from_scratch") / f"split{args.split_id}_{args.label_type}_student-{args.student}_teacher-{args.teacher}"
+    if args.out_dir:
+        out_dir = Path(args.out_dir)
+    else:
+        tag = args.run_name.strip().replace(" ", "_")
+        suffix = f"_{tag}" if tag else ""
+        out_dir = Path("results/egtea_from_scratch") / (
+            f"split{args.split_id}_{args.label_type}_student-{args.student}_teacher-{args.teacher}{suffix}"
+        )
     trainer = DistillationTrainer(
         teacher=teacher,
         student=student,
@@ -82,10 +105,10 @@ def main():
         val_loader=val_loader,
         device=device,
         lr=5e-5,
-        alpha=0.5,
-        beta=1.0,
-        gamma=1.0,
-        temperature=3.0,
+        alpha=args.alpha,
+        beta=args.beta,
+        gamma=args.gamma,
+        temperature=args.temperature,
         output_dir=str(out_dir),
     )
 

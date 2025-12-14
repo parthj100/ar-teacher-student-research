@@ -35,7 +35,11 @@ env/
 
 # Jupyter
 .ipynb_checkpoints/
+# NOTE: we DO commit a few Colab notebooks used for demos.
+# If you want to ignore notebooks again, remove the negations below.
 *.ipynb
+!phase3_ego4d/colab_live_demo.ipynb
+!phase3_ego4d/colab_egtea_live_demo.ipynb
 
 # Model files (large)
 *.pt
@@ -68,5 +72,7 @@ ego4d_data/
 tmp/
 temp/
 .cache/
+.mplconfig/
+phase3_ego4d/.mplconfig/
 
 *.npz

@@ -97,6 +97,28 @@ def main():
         teacher_log = split_dir / "teacher.log"
         student_log = split_dir / "student.log"
 
+        # If split already completed, reuse logs and skip re-training
+        split_done = student_log.exists()
+        if split_done:
+            try:
+                teacher_best = read_teacher_best_acc_from_log(teacher_log) if teacher_log.exists() else None
+                student_best = read_best_acc_from_log(student_log)
+                if teacher_best is not None:
+                    split_results.append({
+                        "split": split_id,
+                        "teacher_best_val_acc": teacher_best,
+                        "student_best_val_acc": student_best,
+                        "teacher_ckpt": str(root / "results" / "egtea_teacher" / f"split{split_id}_{args.label_type}_teacher-{args.teacher}_freezeclip-1" / "best_teacher.pt"),
+                        "teacher_log": str(teacher_log),
+                        "student_log": str(student_log),
+                        "resumed": True,
+                    })
+                    print(f"Split {split_id} already complete (resumed). Student best: {student_best:.2f}%")
+                    continue
+            except Exception:
+                # If logs incomplete/corrupt, fall through to re-run
+                pass
+
         # 1) Train teacher
         teacher_cmd = [
             py, str(root / "scripts" / "train_teacher_egtea_gaze.py"),
@@ -113,10 +135,14 @@ def main():
         if args.freeze_clip:
             teacher_cmd.append("--freeze-clip")
 
-        run(teacher_cmd, teacher_log)
+        # Skip teacher training if checkpoint already exists (resume)
+        teacher_ckpt = root / "results" / "egtea_teacher" / f"split{split_id}_{args.label_type}_teacher-{args.teacher}_freezeclip-1" / "best_teacher.pt"
+        if teacher_ckpt.exists():
+            print(f"Teacher checkpoint already exists, skipping teacher training: {teacher_ckpt}")
+        else:
+            run(teacher_cmd, teacher_log)
 
         # Teacher checkpoint path (known pattern)
-        teacher_ckpt = root / "results" / "egtea_teacher" / f"split{split_id}_{args.label_type}_teacher-{args.teacher}_freezeclip-1" / "best_teacher.pt"
         if not teacher_ckpt.exists():
             raise FileNotFoundError(f"Teacher checkpoint not found: {teacher_ckpt}")
 

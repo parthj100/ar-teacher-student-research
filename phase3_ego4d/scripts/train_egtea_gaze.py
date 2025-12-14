@@ -67,10 +67,13 @@ def main():
         use_temporal=True,
     ).to(device)
 
+    teacher_embed_dim = getattr(teacher, "embed_dim", 512)
+    print(f"Teacher embed dim: {teacher_embed_dim}")
+
     student = DistillableStudent(
         model_name=args.student,
         num_actions=num_classes,
-        teacher_embed_dim=512,
+        teacher_embed_dim=teacher_embed_dim,
     ).to(device)
 
     out_dir = Path("results/egtea_gaze") / f"split{args.split_id}_{args.label_type}_{args.student}_teacher-{args.teacher}"
